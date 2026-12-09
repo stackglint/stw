@@ -6,6 +6,4 @@ next-env.d.ts
 .DS_Store
 .env*.local
 
-# Cloudflare origin certificate (written on deploy)
-deploy/certs/
 server/.env

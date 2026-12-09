@@ -1,4 +1,4 @@
-# Production stack for stackglint.net (behind Cloudflare).
+# Production stack for stackglint.net: Cloudflare -> host nginx (TLS) -> 127.0.0.1:3006 (this stack).
 # On the VPS it lives in ~/stg with the project files: cd ~/stg && docker compose up -d --build
 name: stg
 services:
@@ -12,11 +12,8 @@ services:
     image: stackglint-web:latest
     restart: unless-stopped
     ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      # Cloudflare Origin Certificate — written from CF_ORIGIN_CERT / CF_ORIGIN_KEY secrets on deploy
-      - ./deploy/certs:/etc/nginx/certs:ro
+      # App port on the VPS. Bound to localhost only: the host nginx (deploy/host-nginx/) proxies stackglint.net here.
+      - "127.0.0.1:3006:80"
     depends_on:
       mailer:
         condition: service_started
@@ -31,6 +28,6 @@ services:
     environment:             # fixed for this deployment (override anything in server/.env)
       PORT: "8787"
       ALLOWED_ORIGINS: https://stackglint.net,https://www.stackglint.net
-      TRUST_PROXY: "true"    # behind nginx, which sets X-Forwarded-For to the real Cloudflare visitor IP
+      TRUST_PROXY: "true"    # behind nginx, which sets X-Forwarded-For to the real visitor IP
     expose:
       - "8787"

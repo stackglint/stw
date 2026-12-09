@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Multistage build for stackglint.net
-#   target "web":    Next.js static export served by nginx (Cloudflare origin TLS, proxies /api/ to the mailer)
+#   target "web":    Next.js static export served by nginx over HTTP (host nginx in front), proxies /api/ to the mailer
 #   target "mailer": Node inquiry mailer (server/), sends contact-form emails over SMTP
 # Built and run by docker-compose.yml.
 
@@ -34,10 +34,9 @@ RUN npm run build
 # ---------- web: nginx serving the static site ----------
 FROM nginx:${NGINX_VERSION} AS web
 COPY deploy/nginx/default.conf /etc/nginx/conf.d/default.conf
-COPY deploy/nginx/cloudflare-realip.conf deploy/nginx/security-headers.conf /etc/nginx/snippets/
+COPY deploy/nginx/proxy-realip.conf deploy/nginx/security-headers.conf /etc/nginx/snippets/
 COPY --from=site-build /app/out /usr/share/nginx/html
-# TLS cert/key are mounted at runtime (/etc/nginx/certs); see docker-compose.yml
-EXPOSE 80 443
+EXPOSE 80
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD wget -qO /dev/null http://127.0.0.1/healthz || exit 1
 

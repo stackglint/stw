@@ -54,41 +54,39 @@ The contact email lives in `lib/site.ts`.
 
 ## Deploy (VPS, Docker)
 
-Production runs at **https://stackglint.net** on the VPS (187.77.185.134) with Docker Compose, behind Cloudflare.
-nginx config lives in `deploy/nginx/` (site, Cloudflare real-IP ranges, security headers).
+Production runs at **https://stackglint.net** on the VPS (187.77.185.134):
+
+```
+visitor → Cloudflare (HTTPS) → host nginx :443 → 127.0.0.1:3006 → web container (nginx) → /api/ → mailer container
+```
 
 | Container | Built from (`Dockerfile` target) | Does |
 |---|---|---|
-| `web`    | `web`    | nginx serving the static export over HTTPS (Cloudflare Origin Certificate), proxies `/api/` to the mailer |
+| `web`    | `web`    | nginx serving the static site on **127.0.0.1:3006** (localhost only), proxies `/api/` to the mailer |
 | `mailer` | `mailer` | Node inquiry mailer (`server/`), sends contact-form emails over SMTP |
 
-Every push to `main` runs `.github/workflows/deploy.yml`: typecheck + build, then
-upload the project to `~/stg` (the SSH user's home, e.g. `/root/stg`) over SSH (password auth), write `server/.env`
-and `deploy/certs/` from secrets, and run `docker compose up -d --build`.
+Every push to `main` runs `.github/workflows/deploy.yml`: typecheck + build, upload the project to
+`~/stg` on the VPS, write `server/.env` from the `APP_ENV` secret, and run `docker compose up -d --build`.
+It only touches `~/stg` and the `stg` Compose project — never the host nginx, certificates or other apps.
 
-### One-time setup
+### One-time setup (done by hand)
 
-1. **Cloudflare**
-   - DNS: `A` records `stackglint.net` and `www` → `187.77.185.134`, **Proxied** (orange cloud).
-   - SSL/TLS → Overview: mode **Full (strict)**. Edge Certificates: turn on **Always Use HTTPS**.
-   - SSL/TLS → Origin Server → **Create Certificate** (RSA, hostnames `stackglint.net`, `*.stackglint.net`,
-     PEM). Copy the certificate into the `CF_ORIGIN_CERT` secret and the private key into `CF_ORIGIN_KEY`
-     (the key is shown only once).
-2. **VPS**: install Docker Engine with the Compose plugin; open ports 80 and 443 (TCP).
-   If `VPS_USER` is not root, add it to the `docker` group. Password SSH login must be enabled.
-3. **GitHub → Settings → Secrets and variables → Actions → Secrets**:
+1. **Cloudflare**: DNS `A` records `stackglint.net` and `www` → `187.77.185.134`, Proxied.
+   SSL/TLS mode **Full (strict)**. Create an Origin Certificate (SSL/TLS → Origin Server).
+2. **VPS host nginx**:
+   - certificate in `/etc/ssl/stg/origin.pem` and key in `/etc/ssl/stg/origin.key` (`chmod 600`)
+   - `deploy/host-nginx/stg.net.conf` copied to `/etc/nginx/conf.d/stg.net.conf`
+   - `nginx -t && systemctl reload nginx`
+3. **VPS**: Docker Engine with the Compose plugin. Port 3006 stays closed to the internet (bound to 127.0.0.1).
+4. **GitHub → Settings → Secrets and variables → Actions → Secrets**:
 
    | Secret | Value |
    |---|---|
    | `VPS_HOST` | `187.77.185.134` |
    | `VPS_PORT` | `22` (or your SSH port) |
-   | `VPS_USER` | SSH user |
+   | `VPS_USER` | SSH user (root, or a user in the `docker` group) |
    | `VPS_PASSWORD` | SSH password |
-   | `APP_ENV` | full contents of `server/.env` (see below) |
-   | `CF_ORIGIN_CERT` | Cloudflare Origin Certificate (PEM, starts with `-----BEGIN CERTIFICATE-----`) |
-   | `CF_ORIGIN_KEY` | its private key (PEM, starts with `-----BEGIN PRIVATE KEY-----`) |
-
-   `APP_ENV` example (Gmail with an App Password):
+   | `APP_ENV` | contents of `server/.env`, e.g. below |
 
    ```env
    SMTP_HOST=smtp.gmail.com
@@ -100,17 +98,14 @@ and `deploy/certs/` from secrets, and run `docker compose up -d --build`.
    MAIL_FROM=you@gmail.com
    ```
 
-   `ALLOWED_ORIGINS`, `TRUST_PROXY` and `PORT` are set in `docker-compose.yml`.
-4. **Settings → Pages**: disable GitHub Pages if it was enabled before.
-
 ### On the server
 
 ```bash
 cd ~/stg
 docker compose ps
-docker compose logs -f web      # nginx access/errors
-docker compose exec web nginx -t
-docker compose logs -f mailer   # "SMTP connection OK" on start
+docker compose logs -f web
+docker compose logs -f mailer          # "SMTP connection OK" on start
+curl http://127.0.0.1:3006/healthz     # ok
 ```
 
 ## Inquiry form email (SMTP)

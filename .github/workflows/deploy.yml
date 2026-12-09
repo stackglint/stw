@@ -1,14 +1,15 @@
 name: Deploy to VPS
 
-# Builds and runs the site on the VPS with Docker Compose (Dockerfile + docker-compose.yml).
+# Builds and runs the app on the VPS with Docker Compose in ~/stg, published on 127.0.0.1:3006.
+# The host nginx site (/etc/nginx/conf.d/stg.net.conf) and the Cloudflare certificate (/etc/ssl/stg/)
+# are set up once by hand; this workflow never touches nginx, certificates or other apps.
+#
 # Required repository secrets (Settings → Secrets and variables → Actions → Secrets):
 #   VPS_HOST      server IP, e.g. 187.77.185.134
 #   VPS_PORT      SSH port, usually 22
 #   VPS_USER      SSH user (root, or a user in the "docker" group)
 #   VPS_PASSWORD  SSH password for VPS_USER
 #   APP_ENV       full contents of server/.env (SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASS, MAIL_TO, MAIL_FROM)
-#   CF_ORIGIN_CERT  Cloudflare Origin Certificate (PEM)
-#   CF_ORIGIN_KEY   its private key (PEM)
 
 on:
   push:
@@ -49,6 +50,11 @@ jobs:
     environment:
       name: production
       url: https://stackglint.net
+    env:
+      SSHPASS: ${{ secrets.VPS_PASSWORD }}
+      VPS_HOST: ${{ secrets.VPS_HOST }}
+      VPS_PORT: ${{ secrets.VPS_PORT }}
+      VPS_USER: ${{ secrets.VPS_USER }}
     steps:
       - uses: actions/checkout@v4
 
@@ -63,59 +69,43 @@ jobs:
           umask 077
           printf '%s\n' "$APP_ENV" > server/.env
 
-      - name: Write Cloudflare origin certificate from secrets
-        env:
-          CF_ORIGIN_CERT: ${{ secrets.CF_ORIGIN_CERT }}
-          CF_ORIGIN_KEY: ${{ secrets.CF_ORIGIN_KEY }}
-        run: |
-          test -n "$CF_ORIGIN_CERT" && test -n "$CF_ORIGIN_KEY" || { echo "::error::CF_ORIGIN_CERT / CF_ORIGIN_KEY secret is empty"; exit 1; }
-          umask 077
-          mkdir -p deploy/certs
-          printf '%s\n' "$CF_ORIGIN_CERT" > deploy/certs/origin.pem
-          printf '%s\n' "$CF_ORIGIN_KEY" > deploy/certs/origin.key
-          openssl x509 -in deploy/certs/origin.pem -noout -subject -enddate
-
       - name: Trust the VPS host key
-        env:
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_PORT: ${{ secrets.VPS_PORT }}
         run: |
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           ssh-keyscan -p "${VPS_PORT:-22}" -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
           test -s ~/.ssh/known_hosts || { echo "::error::Could not reach $VPS_HOST:${VPS_PORT:-22}"; exit 1; }
 
-      - name: Upload project
-        env:
-          SSHPASS: ${{ secrets.VPS_PASSWORD }}
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_PORT: ${{ secrets.VPS_PORT }}
-          VPS_USER: ${{ secrets.VPS_USER }}
+      - name: Upload project to ~/stg
         run: |
           SSH="ssh -p ${VPS_PORT:-22} -o PreferredAuthentications=password -o PubkeyAuthentication=no"
           sshpass -e $SSH "$VPS_USER@$VPS_HOST" "mkdir -p '$APP_DIR'"
+          # --delete only affects files inside ~/stg
           sshpass -e rsync -az --delete -e "$SSH" \
             --exclude .git --exclude node_modules --exclude .next --exclude out \
             ./ "$VPS_USER@$VPS_HOST:$APP_DIR/"
-          sshpass -e $SSH "$VPS_USER@$VPS_HOST" "chmod 600 '$APP_DIR/server/.env' '$APP_DIR/deploy/certs/origin.key' && chmod 644 '$APP_DIR/deploy/certs/origin.pem' && chmod 755 '$APP_DIR/deploy/certs'"
+          sshpass -e $SSH "$VPS_USER@$VPS_HOST" "chmod 600 '$APP_DIR/server/.env'"
 
       - name: Build and start containers
-        env:
-          SSHPASS: ${{ secrets.VPS_PASSWORD }}
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_PORT: ${{ secrets.VPS_PORT }}
-          VPS_USER: ${{ secrets.VPS_USER }}
         run: |
           sshpass -e ssh -p "${VPS_PORT:-22}" -o PreferredAuthentications=password -o PubkeyAuthentication=no \
             "$VPS_USER@$VPS_HOST" "APP_DIR='$APP_DIR' bash -s" <<'REMOTE'
           set -euo pipefail
           cd "$APP_DIR"
+
+          # Don't fight another app for port 3006
+          if ss -ltnH 'sport = :3006' | grep -q . && [ -z "$(docker compose ps -q web 2>/dev/null)" ]; then
+            echo "::error::Port 3006 is already used by something else on the VPS"; exit 1
+          fi
+
+          # Only the "stg" Compose project (stg-web-1, stg-mailer-1) is created or replaced
           docker compose up -d --build --remove-orphans
-          docker image prune -f >/dev/null
+          # Remove only this project's old, untagged images
+          docker image prune -f --filter "label=com.docker.compose.project=stg" >/dev/null || true
+
           sleep 5
           docker compose ps
-          docker compose exec -T web nginx -t
-          docker compose exec -T web wget -qO- http://127.0.0.1/healthz
           docker compose exec -T mailer wget -qO- http://127.0.0.1:8787/health
+          curl -fsS http://127.0.0.1:3006/healthz
           REMOTE
 
       - name: Check the live site
@@ -125,4 +115,4 @@ jobs:
             [ "$code" = "200" ] && { echo "stackglint.net is up"; exit 0; }
             echo "waiting for https://stackglint.net (got $code)"; sleep 10
           done
-          echo "::warning::https://stackglint.net did not return 200 yet. Check Cloudflare DNS/SSL mode and 'docker compose logs web' on the VPS."
+          echo "::warning::https://stackglint.net did not return 200 yet. The app is up on 127.0.0.1:3006; check the host nginx (nginx -t) and Cloudflare."
