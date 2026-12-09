@@ -65,9 +65,16 @@ visitor → Cloudflare (HTTPS) → host nginx :443 → 127.0.0.1:3006 → web co
 | `web`    | `web`    | nginx serving the static site on **127.0.0.1:3006** (localhost only), proxies `/api/` to the mailer |
 | `mailer` | `mailer` | Node inquiry mailer (`server/`), sends contact-form emails over SMTP |
 
-Every push to `main` runs `.github/workflows/deploy.yml`: typecheck + build, upload the project to
-`~/stg` on the VPS, write `server/.env` from the `APP_ENV` secret, and run `docker compose up -d --build`.
-It only touches `~/stg` and the `stg` Compose project — never the host nginx, certificates or other apps.
+Every push to `main` runs `.github/workflows/deploy.yml`:
+
+1. **build** — builds both images and pushes them to GHCR as `ghcr.io/stackglint/stg`
+   (tags `web-<sha>`, `mailer-<sha>`, `web-latest`, `mailer-latest`).
+2. **deploy** — checks the `APP_ENV` secret, uploads `docker-compose.yml`, `.env` (image tag) and
+   `server/.env` to `~/stg`, logs the VPS in to GHCR temporarily, runs `docker compose pull && docker compose up -d`,
+   and waits until both containers are healthy (prints their logs if not).
+
+The VPS never builds anything and needs no source code. The workflow only touches `~/stg` and the
+`stg` Compose project — never the host nginx, certificates or other apps.
 
 ### One-time setup (done by hand)
 
@@ -101,7 +108,7 @@ It only touches `~/stg` and the `stg` Compose project — never the host nginx, 
 ### On the server
 
 ```bash
-cd ~/stg
+cd ~/stg                               # docker-compose.yml, .env, server/.env
 docker compose ps
 docker compose logs -f web
 docker compose logs -f mailer          # "SMTP connection OK" on start

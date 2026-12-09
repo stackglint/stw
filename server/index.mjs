@@ -3,8 +3,15 @@
 import { createServer } from "node:http";
 import nodemailer from "nodemailer";
 
-const env = (k, d) => process.env[k] ?? d;
-const need = k => { const v = process.env[k]; if (!v) { console.error(`Missing env ${k}`); process.exit(1); } return v; };
+const env = (k, d) => process.env[k]?.trim() || d;   // trim: tolerate stray spaces / Windows line endings
+
+const REQUIRED = ["SMTP_HOST", "SMTP_USER", "SMTP_PASS", "MAIL_TO"];
+const missing = REQUIRED.filter(k => !env(k));
+if (missing.length) {
+  console.error(`Missing required settings: ${missing.join(", ")}. Set them in server/.env (APP_ENV secret) as KEY=value lines.`);
+  process.exit(1);
+}
+const need = k => env(k);
 
 const PORT = Number(env("PORT", 8787));
 const MAIL_TO = need("MAIL_TO");

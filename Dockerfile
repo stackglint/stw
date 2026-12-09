@@ -54,6 +54,7 @@ WORKDIR /app
 ENV NODE_ENV=production PORT=8787
 COPY --from=mailer-deps --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node server/package.json server/index.mjs ./
+RUN node --check index.mjs
 USER node
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

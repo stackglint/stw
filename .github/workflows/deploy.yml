@@ -1,6 +1,9 @@
 name: Deploy to VPS
 
-# Builds and runs the app on the VPS with Docker Compose in ~/stg, published on 127.0.0.1:3006.
+# 1) build: builds the web + mailer images and pushes them to GHCR as ghcr.io/<owner>/stg
+#           (tags web-<sha>, mailer-<sha>, web-latest, mailer-latest).
+# 2) deploy: uploads docker-compose.yml + env files to ~/stg on the VPS, pulls the images and
+#            restarts the "stg" Compose project (app on 127.0.0.1:3006).
 # The host nginx site (/etc/nginx/conf.d/stg.net.conf) and the Cloudflare certificate (/etc/ssl/stg/)
 # are set up once by hand; this workflow never touches nginx, certificates or other apps.
 #
@@ -9,44 +12,80 @@ name: Deploy to VPS
 #   VPS_PORT      SSH port, usually 22
 #   VPS_USER      SSH user (root, or a user in the "docker" group)
 #   VPS_PASSWORD  SSH password for VPS_USER
-#   APP_ENV       full contents of server/.env (SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASS, MAIL_TO, MAIL_FROM)
+#   APP_ENV       contents of server/.env, one KEY=value per line:
+#                 SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASS, MAIL_TO (MAIL_FROM optional)
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 concurrency:
   group: deploy-vps
   cancel-in-progress: false
 
 env:
-  # Deploy folder on the VPS, relative to the SSH user's home: ~/stg (/root/stg for root)
-  APP_DIR: stg
+  APP_DIR: stg          # on the VPS, relative to the SSH user's home: ~/stg
+  IMAGE_NAME: stg       # ghcr.io/<owner>/stg
 
 jobs:
-  check:
+  build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+
+      - name: Image name
+        id: meta
+        run: |
+          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
         with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm run build
-        env:
-          NEXT_PUBLIC_SITE_URL: https://stackglint.net
-          NEXT_PUBLIC_INQUIRY_ENDPOINT: /api/inquiry
-      - run: node --check server/index.mjs
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push web image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: web
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image }}:web-${{ steps.meta.outputs.tag }}
+            ${{ steps.meta.outputs.image }}:web-latest
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,scope=web,mode=max
+
+      - name: Build and push mailer image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: mailer
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image }}:mailer-${{ steps.meta.outputs.tag }}
+            ${{ steps.meta.outputs.image }}:mailer-latest
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=mailer
+          cache-to: type=gha,scope=mailer,mode=max
 
   deploy:
-    needs: check
+    needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     environment:
       name: production
       url: https://stackglint.net
@@ -55,19 +94,38 @@ jobs:
       VPS_HOST: ${{ secrets.VPS_HOST }}
       VPS_PORT: ${{ secrets.VPS_PORT }}
       VPS_USER: ${{ secrets.VPS_USER }}
+      IMAGE: ${{ needs.build.outputs.image }}
+      TAG: ${{ needs.build.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install sshpass
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass rsync
-
-      - name: Write server/.env from secret
+      - name: Check APP_ENV and write server/.env
         env:
           APP_ENV: ${{ secrets.APP_ENV }}
         run: |
           test -n "$APP_ENV" || { echo "::error::APP_ENV secret is empty"; exit 1; }
+          mkdir -p bundle/server
           umask 077
-          printf '%s\n' "$APP_ENV" > server/.env
+          # Normalise: drop Windows line endings, "export " prefixes and spaces around "="
+          printf '%s\n' "$APP_ENV" | tr -d '\r' | sed -E 's/^[[:space:]]*export[[:space:]]+//; s/^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=[[:space:]]*/\1=/' > bundle/server/.env
+          # Report missing settings by name only (values are never printed)
+          missing=""
+          for k in SMTP_HOST SMTP_USER SMTP_PASS MAIL_TO; do
+            grep -qE "^${k}=.+" bundle/server/.env || missing="$missing $k"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::APP_ENV is missing:${missing}. Settings found: $(grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' bundle/server/.env | tr -d '=' | paste -sd' ')"
+            exit 1
+          fi
+          echo "APP_ENV OK: $(grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' bundle/server/.env | tr -d '=' | paste -sd' ')"
+
+      - name: Prepare deploy bundle
+        run: |
+          cp docker-compose.yml bundle/
+          printf 'STG_IMAGE=%s\nSTG_TAG=%s\n' "$IMAGE" "$TAG" > bundle/.env
+
+      - name: Install sshpass
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass rsync
 
       - name: Trust the VPS host key
         run: |
@@ -75,37 +133,60 @@ jobs:
           ssh-keyscan -p "${VPS_PORT:-22}" -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
           test -s ~/.ssh/known_hosts || { echo "::error::Could not reach $VPS_HOST:${VPS_PORT:-22}"; exit 1; }
 
-      - name: Upload project to ~/stg
+      - name: Upload compose file and env to ~/stg
         run: |
           SSH="ssh -p ${VPS_PORT:-22} -o PreferredAuthentications=password -o PubkeyAuthentication=no"
-          sshpass -e $SSH "$VPS_USER@$VPS_HOST" "mkdir -p '$APP_DIR'"
-          # --delete only affects files inside ~/stg
-          sshpass -e rsync -az --delete -e "$SSH" \
-            --exclude .git --exclude node_modules --exclude .next --exclude out \
-            ./ "$VPS_USER@$VPS_HOST:$APP_DIR/"
+          sshpass -e $SSH "$VPS_USER@$VPS_HOST" "mkdir -p '$APP_DIR/server'"
+          sshpass -e rsync -a -e "$SSH" bundle/ "$VPS_USER@$VPS_HOST:$APP_DIR/"
           sshpass -e $SSH "$VPS_USER@$VPS_HOST" "chmod 600 '$APP_DIR/server/.env'"
 
-      - name: Build and start containers
+      - name: Log the VPS in to GHCR (temporary, only for this deploy)
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Separate Docker config inside ~/stg so other apps' registry logins are never touched.
+          printf '%s' "$GHCR_TOKEN" | sshpass -e ssh -p "${VPS_PORT:-22}" -o PreferredAuthentications=password -o PubkeyAuthentication=no \
+            "$VPS_USER@$VPS_HOST" "umask 077 && mkdir -p '$APP_DIR/.docker-ghcr' && DOCKER_CONFIG='$APP_DIR/.docker-ghcr' docker login ghcr.io -u '${{ github.actor }}' --password-stdin"
+
+      - name: Pull images and restart the stg stack
         run: |
           sshpass -e ssh -p "${VPS_PORT:-22}" -o PreferredAuthentications=password -o PubkeyAuthentication=no \
-            "$VPS_USER@$VPS_HOST" "APP_DIR='$APP_DIR' bash -s" <<'REMOTE'
+            "$VPS_USER@$VPS_HOST" "APP_DIR='$APP_DIR' IMAGE='$IMAGE' TAG='$TAG' bash -s" <<'REMOTE'
           set -euo pipefail
           cd "$APP_DIR"
+          export DOCKER_CONFIG="$PWD/.docker-ghcr"
+          trap 'rm -rf "$PWD/.docker-ghcr"' EXIT   # drop the GHCR login when done
 
           # Don't fight another app for port 3006
           if ss -ltnH 'sport = :3006' | grep -q . && [ -z "$(docker compose ps -q web 2>/dev/null)" ]; then
             echo "::error::Port 3006 is already used by something else on the VPS"; exit 1
           fi
 
-          # Only the "stg" Compose project (stg-web-1, stg-mailer-1) is created or replaced
-          docker compose up -d --build --remove-orphans
-          # Remove only this project's old, untagged images
-          docker image prune -f --filter "label=com.docker.compose.project=stg" >/dev/null || true
+          # Only the "stg" Compose project (stg-web-1, stg-mailer-1) is pulled and replaced
+          docker compose pull
+          docker compose up -d --no-build --remove-orphans
 
-          sleep 5
+          # Wait until both containers answer
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3006/healthz >/dev/null 2>&1 &&
+               docker compose exec -T mailer wget -qO- http://127.0.0.1:8787/health >/dev/null 2>&1; then
+              docker compose ps
+              echo "stg is healthy (tag $TAG)"
+              # Remove older stg images only (images in use are kept by Docker)
+              docker images "$IMAGE" --format '{{.Repository}}:{{.Tag}}' \
+                | grep -vE ":(web|mailer)-($TAG|latest)$" | xargs -r docker rmi >/dev/null 2>&1 || true
+              # Images from the old build-on-VPS setup (exact names, ours only)
+              docker rmi stackglint-web:latest stackglint-mailer:latest >/dev/null 2>&1 || true
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "::error::stg did not become healthy"
           docker compose ps
-          docker compose exec -T mailer wget -qO- http://127.0.0.1:8787/health
-          curl -fsS http://127.0.0.1:3006/healthz
+          echo "----- mailer logs -----"; docker compose logs --tail 40 mailer
+          echo "----- web logs -----";    docker compose logs --tail 20 web
+          exit 1
           REMOTE
 
       - name: Check the live site
