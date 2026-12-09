@@ -1,6 +1,6 @@
 import type { NextConfig } from "next";
 
-// Set NEXT_PUBLIC_BASE_PATH=/stackglint-website when hosting on GitHub Pages (project site).
+// Leave NEXT_PUBLIC_BASE_PATH empty for stackglint.net; set it only when hosting under a sub-path.
 const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 
 const config: NextConfig = {

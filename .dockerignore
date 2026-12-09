@@ -1,0 +1,14 @@
+.git
+.github
+.next
+out
+node_modules
+server/node_modules
+**/.env
+**/.env.*
+!**/.env.example
+*.tsbuildinfo
+README.md
+Dockerfile
+docker-compose.yml
+deploy/certs

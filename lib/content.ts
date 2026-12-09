@@ -1,7 +1,8 @@
 // All site copy lives here so it can be edited without touching components.
 
 export const TECH_STRIP = ["WordPress", "E-commerce", "Python", "Django", "FastAPI", "Next.js", "React", "TypeScript", "JavaScript",
-  "Node.js", "Odoo ERP", "PostgreSQL", "Docker", "Kubernetes", "AWS", "GitHub Actions", "CI/CD", "AI integration"];
+  "Node.js", "Odoo ERP", "PostgreSQL", "Docker", "Kubernetes", "AWS", "GitHub Actions", "CI/CD", "AI integration",
+  "Java", "Spring Boot", "Jenkins", "Terraform", "Ansible", "Bash"];
 
 export const TRUST = [
   { big: "7+", unit: "yrs", label: "industry experience", text: "Real products, real users, real deadlines, long before StackGlint had a name." },
@@ -38,6 +39,7 @@ export type Group = "frontend" | "backend" | "erp" | "data" | "ai" | "devops" | 
 export const ELEMENTS: { sym: string; name: string; group: Group }[] = [
   { sym: "Py", name: "Python", group: "backend" }, { sym: "Dj", name: "Django", group: "backend" },
   { sym: "Fa", name: "FastAPI", group: "backend" }, { sym: "No", name: "Node.js", group: "backend" },
+  { sym: "Jv", name: "Java", group: "backend" }, { sym: "Sb", name: "Spring Boot", group: "backend" },
   { sym: "Nx", name: "Next.js", group: "frontend" }, { sym: "Re", name: "React", group: "frontend" },
   { sym: "Ts", name: "TypeScript", group: "frontend" }, { sym: "Js", name: "JavaScript", group: "frontend" },
   { sym: "Wp", name: "WordPress", group: "frontend" }, { sym: "Ht", name: "HTML & CSS", group: "frontend" },
@@ -45,6 +47,8 @@ export const ELEMENTS: { sym: string; name: string; group: Group }[] = [
   { sym: "Ai", name: "AI integration", group: "ai" }, { sym: "Ci", name: "CI/CD", group: "ci/cd" },
   { sym: "Dk", name: "Docker", group: "devops" }, { sym: "K8", name: "Kubernetes", group: "devops" },
   { sym: "Aw", name: "AWS", group: "cloud" }, { sym: "Gh", name: "GitHub Actions", group: "ci/cd" },
+  { sym: "Je", name: "Jenkins", group: "ci/cd" }, { sym: "Tf", name: "Terraform", group: "devops" },
+  { sym: "An", name: "Ansible", group: "devops" }, { sym: "Sh", name: "Bash", group: "devops" },
 ];
 export const GROUP_COLOR: Record<Group, string> = {
   frontend: "var(--color-accent)", backend: "var(--color-ok)", data: "var(--color-ok)", erp: "var(--color-gold)",

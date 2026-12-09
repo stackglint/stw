@@ -1,4 +1,14 @@
-name: Deploy to GitHub Pages
+name: Deploy to VPS
+
+# Builds and runs the site on the VPS with Docker Compose (Dockerfile + docker-compose.yml).
+# Required repository secrets (Settings → Secrets and variables → Actions → Secrets):
+#   VPS_HOST      server IP, e.g. 187.77.185.134
+#   VPS_PORT      SSH port, usually 22
+#   VPS_USER      SSH user (root, or a user in the "docker" group)
+#   VPS_PASSWORD  SSH password for VPS_USER
+#   APP_ENV       full contents of server/.env (SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASS, MAIL_TO, MAIL_FROM)
+#   CF_ORIGIN_CERT  Cloudflare Origin Certificate (PEM)
+#   CF_ORIGIN_KEY   its private key (PEM)
 
 on:
   push:
@@ -7,15 +17,17 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: true
+  group: deploy-vps
+  cancel-in-progress: false
+
+env:
+  # Deploy folder on the VPS, relative to the SSH user's home: ~/stg (/root/stg for root)
+  APP_DIR: stg
 
 jobs:
-  build:
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,21 +36,93 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run typecheck
       - run: npm run build
         env:
-          NEXT_PUBLIC_BASE_PATH: /${{ github.event.repository.name }}
-          NEXT_PUBLIC_SITE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
-      - run: touch out/.nojekyll
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: out
+          NEXT_PUBLIC_SITE_URL: https://stackglint.net
+          NEXT_PUBLIC_INQUIRY_ENDPOINT: /api/inquiry
+      - run: node --check server/index.mjs
 
   deploy:
-    needs: build
+    needs: check
     runs-on: ubuntu-latest
     environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      name: production
+      url: https://stackglint.net
     steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
+      - uses: actions/checkout@v4
+
+      - name: Install sshpass
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass rsync
+
+      - name: Write server/.env from secret
+        env:
+          APP_ENV: ${{ secrets.APP_ENV }}
+        run: |
+          test -n "$APP_ENV" || { echo "::error::APP_ENV secret is empty"; exit 1; }
+          umask 077
+          printf '%s\n' "$APP_ENV" > server/.env
+
+      - name: Write Cloudflare origin certificate from secrets
+        env:
+          CF_ORIGIN_CERT: ${{ secrets.CF_ORIGIN_CERT }}
+          CF_ORIGIN_KEY: ${{ secrets.CF_ORIGIN_KEY }}
+        run: |
+          test -n "$CF_ORIGIN_CERT" && test -n "$CF_ORIGIN_KEY" || { echo "::error::CF_ORIGIN_CERT / CF_ORIGIN_KEY secret is empty"; exit 1; }
+          umask 077
+          mkdir -p deploy/certs
+          printf '%s\n' "$CF_ORIGIN_CERT" > deploy/certs/origin.pem
+          printf '%s\n' "$CF_ORIGIN_KEY" > deploy/certs/origin.key
+          openssl x509 -in deploy/certs/origin.pem -noout -subject -enddate
+
+      - name: Trust the VPS host key
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          ssh-keyscan -p "${VPS_PORT:-22}" -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          test -s ~/.ssh/known_hosts || { echo "::error::Could not reach $VPS_HOST:${VPS_PORT:-22}"; exit 1; }
+
+      - name: Upload project
+        env:
+          SSHPASS: ${{ secrets.VPS_PASSWORD }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          SSH="ssh -p ${VPS_PORT:-22} -o PreferredAuthentications=password -o PubkeyAuthentication=no"
+          sshpass -e $SSH "$VPS_USER@$VPS_HOST" "mkdir -p '$APP_DIR'"
+          sshpass -e rsync -az --delete -e "$SSH" \
+            --exclude .git --exclude node_modules --exclude .next --exclude out \
+            ./ "$VPS_USER@$VPS_HOST:$APP_DIR/"
+          sshpass -e $SSH "$VPS_USER@$VPS_HOST" "chmod 600 '$APP_DIR/server/.env' '$APP_DIR/deploy/certs/origin.key' && chmod 644 '$APP_DIR/deploy/certs/origin.pem' && chmod 755 '$APP_DIR/deploy/certs'"
+
+      - name: Build and start containers
+        env:
+          SSHPASS: ${{ secrets.VPS_PASSWORD }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          sshpass -e ssh -p "${VPS_PORT:-22}" -o PreferredAuthentications=password -o PubkeyAuthentication=no \
+            "$VPS_USER@$VPS_HOST" "APP_DIR='$APP_DIR' bash -s" <<'REMOTE'
+          set -euo pipefail
+          cd "$APP_DIR"
+          docker compose up -d --build --remove-orphans
+          docker image prune -f >/dev/null
+          sleep 5
+          docker compose ps
+          docker compose exec -T web nginx -t
+          docker compose exec -T web wget -qO- http://127.0.0.1/healthz
+          docker compose exec -T mailer wget -qO- http://127.0.0.1:8787/health
+          REMOTE
+
+      - name: Check the live site
+        run: |
+          for i in $(seq 1 12); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' https://stackglint.net/ || true)
+            [ "$code" = "200" ] && { echo "stackglint.net is up"; exit 0; }
+            echo "waiting for https://stackglint.net (got $code)"; sleep 10
+          done
+          echo "::warning::https://stackglint.net did not return 200 yet. Check Cloudflare DNS/SSL mode and 'docker compose logs web' on the VPS."

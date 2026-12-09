@@ -1,0 +1,17 @@
+{
+  "name": "stackglint-inquiry-mailer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Receives website inquiries and forwards them by SMTP.",
+  "type": "module",
+  "main": "index.mjs",
+  "engines": {
+    "node": ">=22.9"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env index.mjs"
+  },
+  "dependencies": {
+    "nodemailer": "10.6.5"
+  }
+}

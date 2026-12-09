@@ -3,7 +3,9 @@
 import { motion } from "motion/react";
 import { useEffect, useState } from "react";
 import { ELEMENTS, GROUP_COLOR, HOW, NAV, NEEDS, PRINCIPLES, STAGES, TECH_STRIP, TRUST } from "@/lib/content";
-import { EMAIL } from "@/lib/site";
+import { EMAIL, INQUIRY_ENDPOINT } from "@/lib/site";
+import { Dropdown } from "./Dropdown";
+import { StackLogo } from "./StackLogo";
 import { Logo, SectionHead } from "./ui";
 
 const inView = { initial: { opacity: 0, y: 24 }, whileInView: { opacity: 1, y: 0 }, viewport: { once: true, margin: "-60px" }, transition: { duration: 0.55, ease: [0.2, 0.8, 0.2, 1] as const } };
@@ -59,15 +61,17 @@ export function Elements() {
   return (
     <section id="elements" className="scroll-mt-20 border-t border-line py-[clamp(56px,6.5vw,96px)]">
       <div className="container-x">
-        <SectionHead cmd="ls --elements" title="The elements of our stack." lead="Eighteen technologies we use every week, grouped by the layer they live in." />
-        <div className="grid grid-cols-2 gap-2 min-[400px]:grid-cols-3 min-[701px]:grid-cols-6 min-[1101px]:grid-cols-9 min-[400px]:gap-2.5">
+        <SectionHead cmd="ls --elements" title="The elements of our stack." lead="Twenty-four technologies we use every week, grouped by layer." />
+        <div className="grid grid-cols-2 gap-2 min-[400px]:grid-cols-3 min-[701px]:grid-cols-6 min-[1101px]:grid-cols-8 min-[400px]:gap-2.5">
           {ELEMENTS.map((e, i) => (
-            <motion.div key={e.sym} tabIndex={0} {...inView} transition={{ ...inView.transition, delay: (i % 9) * 0.03 }}
+            <motion.div key={e.sym} tabIndex={0} {...inView} transition={{ ...inView.transition, delay: (i % 8) * 0.03 }}
               style={{ "--gc": GROUP_COLOR[e.group], "--spot": GROUP_COLOR[e.group] } as React.CSSProperties}
               className="spot group relative grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2.5 overflow-hidden rounded-2xl border-[1.5px] border-[color-mix(in_srgb,var(--gc)_40%,var(--color-line))] bg-surface px-3 py-2.5 outline-none transition duration-300 before:absolute before:inset-x-0 before:top-0 before:h-[3px] before:bg-[var(--gc)] hover:-translate-y-1 hover:border-[var(--gc)] hover:shadow-[0_14px_40px_-12px_var(--gc)] focus-visible:-translate-y-1 focus-visible:border-[var(--gc)] min-[400px]:aspect-[1/1.08] min-[400px]:grid-cols-1 min-[400px]:grid-rows-[auto_1fr_auto] min-[400px]:items-stretch">
-              <span className="col-start-2 font-mono text-[0.72rem] tabular-nums text-muted min-[400px]:col-start-1">{String(i + 1).padStart(2, "0")}</span>
+              <span className="col-start-2 font-mono text-[0.72rem] tabular-nums text-muted min-[400px]:col-start-1">{String(i + 1).padStart(2, "0")} <b className="font-bold text-[var(--gc)]">{e.sym}</b></span>
               <span className="absolute right-3 top-2.5 hidden font-mono text-[0.62rem] uppercase tracking-[0.08em] text-[color-mix(in_srgb,var(--gc)_80%,var(--color-muted))] min-[461px]:block">{e.group}</span>
-              <span className="row-span-2 row-start-1 self-center font-display text-[1.9rem] font-extrabold leading-none tracking-[-0.03em] text-[var(--gc)] min-[400px]:row-span-1 min-[400px]:row-start-auto min-[400px]:text-[clamp(1.9rem,1.2rem+2.4vw,3.1rem)]">{e.sym}</span>
+              <span className="row-span-2 row-start-1 self-center min-[400px]:row-span-1 min-[400px]:row-start-auto min-[400px]:justify-self-center">
+                <StackLogo name={e.name} className="[--size:40px] min-[400px]:[--size:clamp(44px,30px+2.6vw,62px)]" />
+              </span>
               <span className="col-start-2 text-[0.8rem] font-semibold leading-tight [overflow-wrap:anywhere] min-[400px]:col-start-1 min-[400px]:text-[clamp(0.66rem,0.6rem+0.3vw,0.86rem)]">{e.name}</span>
             </motion.div>
           ))}
@@ -158,6 +162,7 @@ export function Contact() {
   const [note, setNote] = useState("");
   const [need, setNeed] = useState(NEEDS[0]);
   const [message, setMessage] = useState("");
+  const [sending, setSending] = useState(false);
 
   useEffect(() => {
     const onPrefill = (e: Event) => {
@@ -173,12 +178,32 @@ export function Contact() {
   const copy = (text: string, ok: () => void, fail: () => void) => {
     try { navigator.clipboard.writeText(text).then(ok, fail); } catch { fail(); }
   };
-  const submit = (e: React.FormEvent<HTMLFormElement>) => {
+  const submit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const f = new FormData(e.currentTarget);
+    if (sending) return;
+    const form = e.currentTarget, f = new FormData(form);
     const name = String(f.get("name") || "").trim(), email = String(f.get("email") || "").trim(), company = String(f.get("company") || "").trim();
     if (!name || !email || !message.trim()) return setStatus({ ok: false, msg: "Add your name, email and a few words about the project." });
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return setStatus({ ok: false, msg: "That email address looks incomplete." });
+
+    if (INQUIRY_ENDPOINT) {
+      setSending(true); setStatus(null);
+      try {
+        const res = await fetch(INQUIRY_ENDPOINT, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, email, company, need, message: message.trim(), website: String(f.get("website") || "") }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) throw new Error(data.error || "send failed");
+        form.reset(); setMessage(""); setNeed(NEEDS[0]);
+        setStatus({ ok: true, msg: "✓ Thanks! Your brief is on its way. We reply within one business day." });
+      } catch (err) {
+        const msg = err instanceof Error && err.message !== "send failed" && !(err instanceof TypeError) ? err.message : "We couldn't send your message.";
+        setStatus({ ok: false, msg: `${msg} You can also email us at ${EMAIL}.` });
+      } finally { setSending(false); }
+      return;
+    }
+
     const body = `Project brief\n\nName: ${name}\nEmail: ${email}\nCompany: ${company || "-"}\nNeed: ${need}\n\n${message.trim()}`;
     const mailto = `mailto:${EMAIL}?subject=${encodeURIComponent(`Project enquiry: ${need}`)}&body=${encodeURIComponent(body)}`;
     copy(body, () => setStatus({ ok: true, msg: `✓ Brief copied. Your email app is opening; if it doesn't, paste it into an email to ${EMAIL}.` }),
@@ -200,24 +225,24 @@ export function Contact() {
           </div>
           <p className="min-h-5 text-[0.86rem] text-muted" aria-live="polite">{note}</p>
         </div>
-        <motion.form {...inView} noValidate onSubmit={submit} className="grid gap-4 rounded-[22px] border border-line bg-surface p-[clamp(20px,3vw,32px)]">
+        <motion.form {...inView} noValidate onSubmit={submit} className="relative grid gap-4 rounded-[22px] border border-line bg-surface p-[clamp(20px,3vw,32px)]">
           <div className="grid gap-4 sm:grid-cols-2">
             <label htmlFor="f-name" className={label}>Your name<input id="f-name" name="name" autoComplete="name" required className={field} /></label>
             <label htmlFor="f-email" className={label}>Email<input id="f-email" name="email" type="email" autoComplete="email" required className={field} /></label>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <label htmlFor="f-company" className={label}>Company<input id="f-company" name="company" autoComplete="organization" className={field} /></label>
-            <label htmlFor="f-type" className={label}>What do you need?
-              <select id="f-type" name="need" value={need} onChange={e => setNeed(e.target.value)} className={field}>
-                {NEEDS.map(n => <option key={n}>{n}</option>)}
-              </select>
-            </label>
+            <div className={`${label} min-w-0`}><span id="f-type-label">What do you need?</span>
+              <Dropdown id="f-type" labelId="f-type-label" name="need" value={need} options={NEEDS} onChange={setNeed} />
+            </div>
           </div>
           <label htmlFor="f-msg" className={label}>About the project
             <textarea id="f-msg" name="message" required value={message} onChange={e => setMessage(e.target.value)} placeholder="What are you building, and by when?" className={`${field} min-h-[130px] resize-y`} />
           </label>
-          <button type="submit" className="inline-flex min-h-[50px] cursor-pointer items-center gap-2.5 justify-self-start rounded-full bg-accent px-6 font-bold text-ink transition hover:-translate-y-0.5">
-            Send my brief <span aria-hidden="true">→</span>
+          {/* honeypot: hidden from people, bots fill it */}
+          <input type="text" name="website" tabIndex={-1} autoComplete="off" aria-hidden="true" className="absolute -left-[9999px] h-px w-px opacity-0" />
+          <button type="submit" disabled={sending} aria-busy={sending} className="inline-flex min-h-[50px] cursor-pointer items-center gap-2.5 justify-self-start rounded-full bg-accent px-6 font-bold text-ink transition hover:-translate-y-0.5 disabled:cursor-wait disabled:opacity-70 disabled:hover:translate-y-0">
+            {sending ? <><span className="size-4 animate-spin-fast rounded-full border-2 border-ink/30 border-t-ink" aria-hidden="true" />Sending…</> : <>Send my brief <span aria-hidden="true">→</span></>}
           </button>
           <p className={`min-h-[1.4em] font-mono text-[0.88rem] ${status?.ok === false ? "text-accent" : "text-ok"}`} aria-live="polite">{status?.msg}</p>
         </motion.form>
