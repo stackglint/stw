@@ -13,7 +13,9 @@ name: Deploy to VPS
 #   VPS_USER      SSH user (root, or a user in the "docker" group)
 #   VPS_PASSWORD  SSH password for VPS_USER
 #   APP_ENV       contents of server/.env, one KEY=value per line:
-#                 SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASS, MAIL_TO (MAIL_FROM optional)
+#                 GMAIL_USER=you@gmail.com
+#                 GMAIL_APP_PASSWORD=<16-char Google App Password>
+#                 MAIL_TO=<optional, defaults to GMAIL_USER>
 
 on:
   push:
@@ -66,6 +68,7 @@ jobs:
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           cache-from: type=gha,scope=web
           cache-to: type=gha,scope=web,mode=max
+          provenance: false
 
       - name: Build and push mailer image
         uses: docker/build-push-action@v6
@@ -79,6 +82,7 @@ jobs:
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           cache-from: type=gha,scope=mailer
           cache-to: type=gha,scope=mailer,mode=max
+          provenance: false
 
   deploy:
     needs: build
@@ -110,7 +114,7 @@ jobs:
           printf '%s\n' "$APP_ENV" | tr -d '\r' | sed -E 's/^[[:space:]]*export[[:space:]]+//; s/^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=[[:space:]]*/\1=/' > bundle/server/.env
           # Report missing settings by name only (values are never printed)
           missing=""
-          for k in SMTP_HOST SMTP_USER SMTP_PASS MAIL_TO; do
+          for k in GMAIL_USER GMAIL_APP_PASSWORD; do
             grep -qE "^${k}=.+" bundle/server/.env || missing="$missing $k"
           done
           if [ -n "$missing" ]; then
@@ -155,10 +159,13 @@ jobs:
           set -euo pipefail
           cd "$APP_DIR"
           export DOCKER_CONFIG="$PWD/.docker-ghcr"
-          trap 'rm -rf "$PWD/.docker-ghcr"' EXIT   # drop the GHCR login when done
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT       # drop the GHCR login when done
+          # Keep "docker compose" working if the plugin is installed per-user in ~/.docker/cli-plugins
+          [ -d "$HOME/.docker/cli-plugins" ] && ln -sfn "$HOME/.docker/cli-plugins" "$DOCKER_CONFIG/cli-plugins"
+          docker compose version >/dev/null || { echo "::error::docker compose plugin not found on the VPS"; exit 1; }
 
           # Don't fight another app for port 3006
-          if ss -ltnH 'sport = :3006' | grep -q . && [ -z "$(docker compose ps -q web 2>/dev/null)" ]; then
+          if [ -n "$(ss -ltnH 'sport = :3006')" ] && [ -z "$(docker compose ps -q web 2>/dev/null)" ]; then
             echo "::error::Port 3006 is already used by something else on the VPS"; exit 1
           fi
 

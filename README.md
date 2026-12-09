@@ -93,17 +93,15 @@ The VPS never builds anything and needs no source code. The workflow only touche
    | `VPS_PORT` | `22` (or your SSH port) |
    | `VPS_USER` | SSH user (root, or a user in the `docker` group) |
    | `VPS_PASSWORD` | SSH password |
-   | `APP_ENV` | contents of `server/.env`, e.g. below |
+   | `APP_ENV` | Gmail settings, e.g. below |
 
    ```env
-   SMTP_HOST=smtp.gmail.com
-   SMTP_PORT=465
-   SMTP_SECURE=true
-   SMTP_USER=you@gmail.com
-   SMTP_PASS=your16charapppassword
-   MAIL_TO=you@gmail.com
-   MAIL_FROM=you@gmail.com
+   GMAIL_USER=stackglintt@gmail.com
+   GMAIL_APP_PASSWORD=abcdefghijklmnop
    ```
+
+   Get the App Password at myaccount.google.com/apppasswords (needs 2-Step Verification).
+   Inquiries go to `GMAIL_USER`; add `MAIL_TO=other@address` to send them elsewhere.
 
 ### On the server
 
@@ -111,7 +109,7 @@ The VPS never builds anything and needs no source code. The workflow only touche
 cd ~/stg                               # docker-compose.yml, .env, server/.env
 docker compose ps
 docker compose logs -f web
-docker compose logs -f mailer          # "SMTP connection OK" on start
+docker compose logs -f mailer          # "Gmail SMTP connection OK" on start
 curl http://127.0.0.1:3006/healthz     # ok
 ```
 

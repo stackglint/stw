@@ -1,5 +1,5 @@
 # Production stack for stackglint.net: Cloudflare -> host nginx (TLS) -> 127.0.0.1:3006 (this stack).
-# On the VPS it lives in ~/stg next to .env (image tag) and server/.env (SMTP settings):
+# On the VPS it lives in ~/stg next to .env (image tag) and server/.env (Gmail settings):
 #   cd ~/stg && docker compose pull && docker compose up -d
 # Images come from GHCR (ghcr.io/stackglint/stg), built by .github/workflows/deploy.yml.
 # Local build instead: docker compose build
@@ -28,9 +28,8 @@ services:
       context: .
       target: mailer
     restart: unless-stopped
-    env_file: server/.env    # SMTP_* and MAIL_* — written from the APP_ENV GitHub secret on deploy
-    environment:             # fixed for this deployment (override anything in server/.env)
-      PORT: "8787"
+    env_file: server/.env    # GMAIL_USER, GMAIL_APP_PASSWORD — written from the APP_ENV GitHub secret on deploy
+    environment:
       ALLOWED_ORIGINS: https://stackglint.net,https://www.stackglint.net
       TRUST_PROXY: "true"    # behind nginx, which sets X-Forwarded-For to the real visitor IP
     expose:

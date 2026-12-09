@@ -1,32 +1,28 @@
-// StackGlint inquiry mailer: POST /inquiry (JSON) -> email via SMTP.
-// Configure with environment variables (see .env.example).
+// StackGlint inquiry mailer: POST /inquiry (JSON) -> email via Gmail SMTP.
+// Settings (server/.env, from the APP_ENV secret): GMAIL_USER, GMAIL_APP_PASSWORD, optional MAIL_TO.
 import { createServer } from "node:http";
 import nodemailer from "nodemailer";
 
 const env = (k, d) => process.env[k]?.trim() || d;   // trim: tolerate stray spaces / Windows line endings
 
-const REQUIRED = ["SMTP_HOST", "SMTP_USER", "SMTP_PASS", "MAIL_TO"];
-const missing = REQUIRED.filter(k => !env(k));
+const GMAIL_USER = env("GMAIL_USER");
+const GMAIL_APP_PASSWORD = env("GMAIL_APP_PASSWORD")?.replace(/\s+/g, ""); // Google shows it as "abcd efgh ijkl mnop"
+const missing = [!GMAIL_USER && "GMAIL_USER", !GMAIL_APP_PASSWORD && "GMAIL_APP_PASSWORD"].filter(Boolean);
 if (missing.length) {
   console.error(`Missing required settings: ${missing.join(", ")}. Set them in server/.env (APP_ENV secret) as KEY=value lines.`);
   process.exit(1);
 }
-const need = k => env(k);
 
+const MAIL_TO = env("MAIL_TO", GMAIL_USER);           // inbox that receives inquiries
 const PORT = Number(env("PORT", 8787));
-const MAIL_TO = need("MAIL_TO");
-const MAIL_FROM = env("MAIL_FROM", need("SMTP_USER"));
-const ORIGINS = env("ALLOWED_ORIGINS", "").split(",").map(s => s.trim().replace(/\/$/, "")).filter(Boolean);
+const ORIGINS = env("ALLOWED_ORIGINS", "https://stackglint.net,https://www.stackglint.net")
+  .split(",").map(s => s.trim().replace(/\/$/, "")).filter(Boolean);
 const TRUST_PROXY = env("TRUST_PROXY", "false") === "true";
-const RATE_MAX = Number(env("RATE_LIMIT_MAX", 5));          // inquiries per IP…
-const RATE_WINDOW = Number(env("RATE_LIMIT_WINDOW_MIN", 15)) * 60_000; // …per window
+const RATE_MAX = 5;                  // inquiries per IP…
+const RATE_WINDOW = 15 * 60_000;     // …per 15 minutes
 
-const transport = nodemailer.createTransport({
-  host: need("SMTP_HOST"),
-  port: Number(env("SMTP_PORT", 587)),
-  secure: env("SMTP_SECURE", "false") === "true", // true for 465, false for 587 (STARTTLS)
-  auth: { user: need("SMTP_USER"), pass: need("SMTP_PASS") },
-});
+// Gmail SMTP (smtp.gmail.com:465, TLS) with an App Password
+const transport = nodemailer.createTransport({ service: "gmail", auth: { user: GMAIL_USER, pass: GMAIL_APP_PASSWORD } });
 
 const LIMITS = { name: 120, email: 200, company: 160, need: 120, message: 5000 };
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -96,7 +92,7 @@ const server = createServer(async (req, res) => {
   const rows = [["Name", f.name], ["Email", f.email], ["Company", f.company || "-"], ["Need", f.need || "-"]];
   try {
     await transport.sendMail({
-      from: { name: "StackGlint website", address: MAIL_FROM },
+      from: { name: "StackGlint website", address: GMAIL_USER },
       to: MAIL_TO,
       replyTo: { name: f.name, address: f.email },
       subject: `Project enquiry: ${f.need || "General"} — ${f.name}`,
@@ -112,7 +108,7 @@ const server = createServer(async (req, res) => {
   }
 }).listen(PORT, () => {
   console.log(`Inquiry mailer listening on :${PORT} (origins: ${ORIGINS.join(", ") || "none"})`);
-  transport.verify().then(() => console.log("SMTP connection OK"), e => console.error("SMTP check failed:", e.message));
+  transport.verify().then(() => console.log("Gmail SMTP connection OK"), e => console.error("Gmail SMTP check failed:", e.message));
 });
 
 // Exit cleanly on docker stop / Ctrl+C (Node as PID 1 ignores SIGTERM otherwise).
